@@ -1,151 +1,79 @@
 import streamlit as st
 import pandas as pd
-import math
-from pathlib import Path
+import pandas_ta as ta
+import requests
+import plotly.graph_objects as go
 
-# Set the title and favicon that appear in the Browser's tab bar.
-st.set_page_config(
-    page_title='GDP dashboard',
-    page_icon=':earth_americas:', # This is an emoji shortcode. Could be a URL too.
-)
+# --- CONFIGURATION ---
+st.set_page_config(page_title="CryptoTrade Mobile", layout="wide")
 
-# -----------------------------------------------------------------------------
-# Declare some useful functions.
+# CSS pour un look "App" sombre et compact
+st.markdown("""
+    <style>
+    [data-testid="stMetricValue"] { font-size: 1.5rem !important; }
+    .stSelectbox { margin-bottom: -20px; }
+    </style>
+    """, unsafe_allow_html=True)
 
-@st.cache_data
-def get_gdp_data():
-    """Grab GDP data from a CSV file.
+# --- FONCTIONS ---
+@st.cache_data(ttl=30)
+def get_crypto_data(symbol):
+    pair = "XBTUSDT" if symbol == "BTC" else f"{symbol}USDT"
+    try:
+        # Récupération OHLC (60 min)
+        url = f"https://api.kraken.com/0/public/OHLC?pair={pair}&interval=60"
+        res = requests.get(url).json()
+        raw = list(res['result'].values())[0]
+        
+        df = pd.DataFrame(raw, columns=['ts', 'open', 'high', 'low', 'close', 'vw', 'v', 'count'])
+        df['close'] = df['close'].astype(float)
+        df['high'] = df['high'].astype(float)
+        df['low'] = df['low'].astype(float)
+        df['open'] = df['open'].astype(float)
+        df['time'] = pd.to_datetime(df['ts'], unit='s')
+        
+        # Indicateurs
+        df['RSI'] = ta.rsi(df['close'], length=14)
+        return df.tail(50) # On garde les 50 dernières heures pour le mobile
+    except:
+        return None
 
-    This uses caching to avoid having to read the file every time. If we were
-    reading from an HTTP endpoint instead of a file, it's a good idea to set
-    a maximum age to the cache with the TTL argument: @st.cache_data(ttl='1d')
-    """
+# --- INTERFACE ---
+st.title("📊 Crypto Dash")
 
-    # Instead of a CSV on disk, you could read from an HTTP endpoint here too.
-    DATA_FILENAME = Path(__file__).parent/'data/gdp_data.csv'
-    raw_gdp_df = pd.read_csv(DATA_FILENAME)
+# Sélection rapide
+sym = st.selectbox("", ["BTC", "ETH", "SOL", "XRP"], label_visibility="collapsed")
+df = get_crypto_data(sym)
 
-    MIN_YEAR = 1960
-    MAX_YEAR = 2022
+if df is not None:
+    last_price = df['close'].iloc[-1]
+    prev_price = df['close'].iloc[-2]
+    change = ((last_price - prev_price) / prev_price) * 100
+    rsi_val = df['RSI'].iloc[-1]
 
-    # The data above has columns like:
-    # - Country Name
-    # - Country Code
-    # - [Stuff I don't care about]
-    # - GDP for 1960
-    # - GDP for 1961
-    # - GDP for 1962
-    # - ...
-    # - GDP for 2022
-    #
-    # ...but I want this instead:
-    # - Country Name
-    # - Country Code
-    # - Year
-    # - GDP
-    #
-    # So let's pivot all those year-columns into two: Year and GDP
-    gdp_df = raw_gdp_df.melt(
-        ['Country Code'],
-        [str(x) for x in range(MIN_YEAR, MAX_YEAR + 1)],
-        'Year',
-        'GDP',
+    # Métriques en ligne
+    c1, c2 = st.columns(2)
+    c1.metric("Prix", f"${last_price:,.2f}", f"{change:.2f}%")
+    c2.metric("RSI (14)", f"{rsi_val:.1f}", "Surachat" if rsi_val > 70 else "Survente" if rsi_val < 30 else "Neutre")
+
+    # Graphique interactif
+    fig = go.Figure(data=[go.Candlestick(
+        x=df['time'],
+        open=df['open'], high=df['high'],
+        low=df['low'], close=df['close'],
+        increasing_line_color='#00ffcc', decreasing_line_color='#ff4b4b'
+    )])
+
+    fig.update_layout(
+        height=400,
+        margin=dict(l=0, r=0, t=0, b=0),
+        xaxis_rangeslider_visible=False,
+        paper_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='rgba(0,0,0,0)',
+        font=dict(color="white")
     )
+    
+    st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False})
 
-    # Convert years from string to integers
-    gdp_df['Year'] = pd.to_numeric(gdp_df['Year'])
-
-    return gdp_df
-
-gdp_df = get_gdp_data()
-
-# -----------------------------------------------------------------------------
-# Draw the actual page
-
-# Set the title that appears at the top of the page.
-'''
-# :earth_americas: GDP dashboard
-
-Browse GDP data from the [World Bank Open Data](https://data.worldbank.org/) website. As you'll
-notice, the data only goes to 2022 right now, and datapoints for certain years are often missing.
-But it's otherwise a great (and did I mention _free_?) source of data.
-'''
-
-# Add some spacing
-''
-''
-
-min_value = gdp_df['Year'].min()
-max_value = gdp_df['Year'].max()
-
-from_year, to_year = st.slider(
-    'Which years are you interested in?',
-    min_value=min_value,
-    max_value=max_value,
-    value=[min_value, max_value])
-
-countries = gdp_df['Country Code'].unique()
-
-if not len(countries):
-    st.warning("Select at least one country")
-
-selected_countries = st.multiselect(
-    'Which countries would you like to view?',
-    countries,
-    ['DEU', 'FRA', 'GBR', 'BRA', 'MEX', 'JPN'])
-
-''
-''
-''
-
-# Filter the data
-filtered_gdp_df = gdp_df[
-    (gdp_df['Country Code'].isin(selected_countries))
-    & (gdp_df['Year'] <= to_year)
-    & (from_year <= gdp_df['Year'])
-]
-
-st.header('GDP over time', divider='gray')
-
-''
-
-st.line_chart(
-    filtered_gdp_df,
-    x='Year',
-    y='GDP',
-    color='Country Code',
-)
-
-''
-''
-
-
-first_year = gdp_df[gdp_df['Year'] == from_year]
-last_year = gdp_df[gdp_df['Year'] == to_year]
-
-st.header(f'GDP in {to_year}', divider='gray')
-
-''
-
-cols = st.columns(4)
-
-for i, country in enumerate(selected_countries):
-    col = cols[i % len(cols)]
-
-    with col:
-        first_gdp = first_year[first_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-        last_gdp = last_year[last_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-
-        if math.isnan(first_gdp):
-            growth = 'n/a'
-            delta_color = 'off'
-        else:
-            growth = f'{last_gdp / first_gdp:,.2f}x'
-            delta_color = 'normal'
-
-        st.metric(
-            label=f'{country} GDP',
-            value=f'{last_gdp:,.0f}B',
-            delta=growth,
-            delta_color=delta_color
-        )
+else:
+    st.error("Impossible de charger les données Kraken.")
